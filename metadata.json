@@ -1,0 +1,8 @@
+{
+  "name": "BalSeva – Digital Child Welfare Services",
+  "description": "ASHA Smart Vaccination QR Registration & Daily Token Management System for community child welfare centres.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

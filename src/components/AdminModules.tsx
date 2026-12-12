@@ -1,0 +1,938 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Plus,
+  Printer,
+  QrCode,
+  Users,
+} from 'lucide-react';
+import type { AuditLogRecord, Colony, QrCodeRecord, StaffUser } from '../types.ts';
+import { apiClient } from '../lib/apiClient.ts';
+import { formatISTDateTime, getCurrentISTDateString } from '../lib/dateAge.ts';
+import {
+  buildColonyQrUrl,
+  downloadQrPng,
+  downloadQrPosterPdf,
+  exportReportToExcel,
+  exportReportToPdf,
+  generateQrDataUrl,
+} from '../lib/exportUtils.ts';
+import { SqlCodeHub } from './SqlCodeHub.tsx';
+
+type AdminTab = 'colonies' | 'qr' | 'workers' | 'reports' | 'audit' | 'sql';
+
+interface AdminModulesProps {
+  user: StaffUser;
+  onOpenQrLink: (qrToken: string) => void;
+}
+
+export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
+  const isSuperAdmin = user.role === 'super_admin';
+  const [tab, setTab] = useState<AdminTab>(isSuperAdmin ? 'colonies' : 'reports');
+  const [colonies, setColonies] = useState<Colony[]>([]);
+  const [workers, setWorkers] = useState<StaffUser[]>([]);
+  const [qrCodes, setQrCodes] = useState<
+    Array<
+      QrCodeRecord & {
+        colonyName: string;
+        colonyCode: string;
+        vaccinationCentre: string;
+        assignedWorkerName: string | null;
+        totalRegistrations: number;
+      }
+    >
+  >([]);
+  const [qrPreviews, setQrPreviews] = useState<Record<string, string>>({});
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+
+  const [reportType, setReportType] = useState<'daily' | 'colony' | 'monthly'>('daily');
+  const [reportDate, setReportDate] = useState(getCurrentISTDateString());
+  const [reportMonth, setReportMonth] = useState(getCurrentISTDateString().slice(0, 7));
+  const [reportData, setReportData] = useState<Awaited<ReturnType<typeof apiClient.getReports>> | null>(
+    null,
+  );
+
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Forms
+  const [newCol, setNewCol] = useState({
+    code: '',
+    name: '',
+    nameTelugu: '',
+    vaccinationCentre: '',
+    wardNumber: '',
+    district: 'Hyderabad',
+    dailyLimit: 100,
+  });
+
+  const [newWorker, setNewWorker] = useState({
+    fullName: '',
+    email: '',
+    mobile: '',
+    password: '',
+    role: 'asha_worker' as StaffUser['role'],
+    assignedColonyIds: [] as string[],
+  });
+
+  const [newQr, setNewQr] = useState({
+    colonyId: '',
+    label: '',
+    assignedWorkerId: '',
+  });
+
+  const notify = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 3500);
+  };
+
+  const loadCoreData = useCallback(async () => {
+    setError(null);
+    try {
+      const [dash, wRes, qrRes, logRes] = await Promise.all([
+        apiClient.getStaffDashboard(),
+        apiClient.listWorkers(),
+        apiClient.listQrCodes(),
+        apiClient.getAuditLogs(),
+      ]);
+      setColonies(dash.colonies);
+      setWorkers(wRes.workers);
+      setQrCodes(qrRes.qrCodes);
+      setAuditLogs(logRes.logs);
+      if (!newQr.colonyId && dash.colonies.length > 0) {
+        setNewQr((prev) => ({ ...prev, colonyId: dash.colonies[0].id }));
+      }
+      const previews: Record<string, string> = {};
+      for (const q of qrRes.qrCodes) {
+        previews[q.id] = await generateQrDataUrl(buildColonyQrUrl(q.qrToken), 200);
+      }
+      setQrPreviews(previews);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load administration data.');
+    }
+  }, [newQr.colonyId]);
+
+  const loadReport = useCallback(async () => {
+    try {
+      const data = await apiClient.getReports({
+        type: reportType,
+        date: reportDate,
+        month: reportMonth,
+      });
+      setReportData(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load report.');
+    }
+  }, [reportType, reportDate, reportMonth]);
+
+  useEffect(() => {
+    loadCoreData();
+  }, [loadCoreData]);
+
+  useEffect(() => {
+    if (tab === 'reports') {
+      loadReport();
+    }
+  }, [tab, loadReport]);
+
+  const handleCreateColony = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiClient.createColony(newCol);
+      setNewCol({
+        code: '',
+        name: '',
+        nameTelugu: '',
+        vaccinationCentre: '',
+        wardNumber: '',
+        district: 'Hyderabad',
+        dailyLimit: 100,
+      });
+      notify('Colony and unique QR code created.');
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create colony.');
+    }
+  };
+
+  const handleUpdateDailyLimit = async (colony: Colony, limit: number) => {
+    try {
+      await apiClient.updateColony(colony.id, { dailyLimit: limit });
+      notify(`Updated ${colony.name} daily limit to ${limit}.`);
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update daily limit.');
+    }
+  };
+
+  const handleCreateWorker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiClient.createWorker(newWorker);
+      setNewWorker({
+        fullName: '',
+        email: '',
+        mobile: '',
+        password: '',
+        role: 'asha_worker',
+        assignedColonyIds: [],
+      });
+      notify('Staff account created with hashed credentials.');
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create worker account.');
+    }
+  };
+
+  const handleToggleWorkerColony = async (worker: StaffUser, colonyId: string) => {
+    const exists = worker.assignedColonyIds.includes(colonyId);
+    const updated = exists
+      ? worker.assignedColonyIds.filter((id) => id !== colonyId)
+      : [...worker.assignedColonyIds, colonyId];
+    try {
+      await apiClient.updateWorker(worker.id, { assignedColonyIds: updated });
+      notify(`Updated colony assignments for ${worker.fullName}.`);
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update assignment.');
+    }
+  };
+
+  const handleCreateQr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiClient.createQrCode({
+        colonyId: newQr.colonyId,
+        label: newQr.label,
+        assignedWorkerId: newQr.assignedWorkerId || null,
+      });
+      setNewQr((prev) => ({ ...prev, label: '' }));
+      notify('New unique colony QR code generated.');
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to generate QR code.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Admin Sub-Navigation */}
+      <div className="no-print flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5">
+        {(
+          [
+            { id: 'colonies', label: 'Colonies & Limits', icon: Building2 },
+            { id: 'qr', label: 'QR Code Management', icon: QrCode },
+            { id: 'workers', label: 'ASHA Workers & Roles', icon: Users },
+            { id: 'reports', label: 'Reports (Excel & PDF)', icon: FileSpreadsheet },
+            { id: 'audit', label: 'Audit Logs', icon: History },
+            { id: 'sql', label: 'SQL Schema & Guides', icon: FileText },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`flex min-h-[42px] items-center gap-2 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-emerald-800 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {notice && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+          <span>{notice}</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* TAB 1: COLONIES & LIMITS */}
+      {tab === 'colonies' && (
+        <div className="grid gap-6 lg:grid-cols-3">
+          {isSuperAdmin && (
+            <form
+              onSubmit={handleCreateColony}
+              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+            >
+              <h2 className="font-display text-lg font-bold text-slate-900">Add New Colony</h2>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Colony Code</label>
+                <input
+                  type="text"
+                  required
+                  value={newCol.code}
+                  onChange={(e) => setNewCol({ ...newCol, code: e.target.value.toUpperCase() })}
+                  placeholder="e.g. NEHRU-04"
+                  className="font-mono-tabular mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Colony Name (English)</label>
+                <input
+                  type="text"
+                  required
+                  value={newCol.name}
+                  onChange={(e) => setNewCol({ ...newCol, name: e.target.value })}
+                  placeholder="e.g. Nehru Nagar East"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Colony Name (Telugu - Optional)</label>
+                <input
+                  type="text"
+                  value={newCol.nameTelugu}
+                  onChange={(e) => setNewCol({ ...newCol, nameTelugu: e.target.value })}
+                  placeholder="నెహ్రూ నగర్"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">ASHA Vaccination Centre</label>
+                <input
+                  type="text"
+                  required
+                  value={newCol.vaccinationCentre}
+                  onChange={(e) => setNewCol({ ...newCol, vaccinationCentre: e.target.value })}
+                  placeholder="PHC / Anganwadi Centre Name"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Ward</label>
+                  <input
+                    type="text"
+                    value={newCol.wardNumber}
+                    onChange={(e) => setNewCol({ ...newCol, wardNumber: e.target.value })}
+                    placeholder="Ward 15"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Daily Token Limit</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={newCol.dailyLimit}
+                    onChange={(e) => setNewCol({ ...newCol, dailyLimit: Number(e.target.value) })}
+                    className="font-mono-tabular mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-800 text-sm font-semibold text-white hover:bg-emerald-900"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Create Colony &amp; QR</span>
+              </button>
+            </form>
+          )}
+
+          <div className={`space-y-4 ${isSuperAdmin ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <div className="border-b border-slate-100 px-6 py-4">
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Registered Colonies ({colonies.length})
+                </h2>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {colonies.map((col) => (
+                  <div
+                    key={col.id}
+                    className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
+                  >
+                    <div>
+                      <p className="font-display text-base font-bold text-slate-900">
+                        {col.name}{' '}
+                        <span className="font-mono-tabular text-xs font-medium text-emerald-800">
+                          {col.code}
+                        </span>
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        {col.vaccinationCentre} · {col.wardNumber} · {col.district}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                        <span>Daily Limit:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={500}
+                          disabled={!isSuperAdmin}
+                          defaultValue={col.dailyLimit}
+                          onBlur={(e) => {
+                            const val = Number(e.target.value);
+                            if (val && val !== col.dailyLimit) handleUpdateDailyLimit(col, val);
+                          }}
+                          className="font-mono-tabular w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900 disabled:bg-slate-50"
+                        />
+                      </label>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiClient.updateColony(col.id, { isActive: !col.isActive });
+                            await loadCoreData();
+                          }}
+                          className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${
+                            col.isActive
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                              : 'border-slate-300 bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {col.isActive ? 'Active' : 'Inactive'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: QR CODE MANAGEMENT */}
+      {tab === 'qr' && (
+        <div className="space-y-6">
+          {isSuperAdmin && (
+            <form
+              onSubmit={handleCreateQr}
+              className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-4 sm:items-end"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Colony</label>
+                <select
+                  value={newQr.colonyId}
+                  onChange={(e) => setNewQr({ ...newQr, colonyId: e.target.value })}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                >
+                  {colonies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">QR Poster Label</label>
+                <input
+                  type="text"
+                  required
+                  value={newQr.label}
+                  onChange={(e) => setNewQr({ ...newQr, label: e.target.value })}
+                  placeholder="e.g. Gate 2 Notice Board QR"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Assign ASHA Worker</label>
+                <select
+                  value={newQr.assignedWorkerId}
+                  onChange={(e) => setNewQr({ ...newQr, assignedWorkerId: e.target.value })}
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                >
+                  <option value="">Unassigned</option>
+                  {workers
+                    .filter((w) => w.role === 'asha_worker')
+                    .map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.fullName} ({w.workerCode})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-emerald-800 px-4 text-sm font-semibold text-white hover:bg-emerald-900"
+              >
+                <QrCode className="h-4 w-4" aria-hidden="true" />
+                <span>Generate Unique QR</span>
+              </button>
+            </form>
+          )}
+
+          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+            {qrCodes.map((qr) => (
+              <article
+                key={qr.id}
+                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-mono-tabular text-xs font-semibold text-emerald-800">
+                        {qr.colonyCode} · {qr.isActive ? 'Active' : 'Deactivated'}
+                      </p>
+                      <h3 className="mt-0.5 font-display text-base font-bold text-slate-900">
+                        {qr.colonyName}
+                      </h3>
+                      <p className="text-xs text-slate-500">{qr.label}</p>
+                    </div>
+                  </div>
+
+                  <div className="my-4 flex justify-center rounded-xl border border-slate-100 bg-slate-50 p-4">
+                    {qrPreviews[qr.id] && (
+                      <img
+                        src={qrPreviews[qr.id]}
+                        alt={`QR code for ${qr.colonyName}`}
+                        className="h-40 w-40 rounded-lg bg-white p-1.5"
+                      />
+                    )}
+                  </div>
+
+                  <div className="space-y-1 text-xs text-slate-600">
+                    <p>
+                      Registrations:{' '}
+                      <strong className="font-mono-tabular text-slate-900">
+                        {qr.totalRegistrations}
+                      </strong>
+                      {' · '}Scans:{' '}
+                      <strong className="font-mono-tabular text-slate-900">{qr.scanCount}</strong>
+                    </p>
+                    <p>
+                      Assigned Worker:{' '}
+                      <strong className="text-slate-900">
+                        {qr.assignedWorkerName || 'Any colony worker'}
+                      </strong>
+                    </p>
+                    <p className="font-mono-tabular truncate text-[11px] text-slate-500">
+                      {buildColonyQrUrl(qr.qrToken)}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => downloadQrPng(qr.qrToken, qr.colonyCode)}
+                      className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>PNG</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadQrPosterPdf({
+                          qrToken: qr.qrToken,
+                          colonyName: qr.colonyName,
+                          colonyCode: qr.colonyCode,
+                          vaccinationCentre: qr.vaccinationCentre,
+                          label: qr.label,
+                        })
+                      }
+                      className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-emerald-800 text-xs font-semibold text-white hover:bg-emerald-900"
+                    >
+                      <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>PDF Poster</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenQrLink(qr.qrToken)}
+                      className="min-h-[38px] rounded-xl border border-emerald-200 bg-emerald-50 text-xs font-semibold text-emerald-900 hover:bg-emerald-100"
+                    >
+                      Test Scan Form
+                    </button>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiClient.updateQrCode(qr.id, { isActive: !qr.isActive });
+                          notify(qr.isActive ? 'QR code deactivated.' : 'QR code reactivated.');
+                          await loadCoreData();
+                        }}
+                        className="min-h-[38px] rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {qr.isActive ? 'Deactivate' : 'Activate'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: ASHA WORKERS & ROLES */}
+      {tab === 'workers' && (
+        <div className="grid gap-6 lg:grid-cols-3">
+          {isSuperAdmin && (
+            <form
+              onSubmit={handleCreateWorker}
+              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
+            >
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Create Worker / Staff Login
+              </h2>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Full Name</label>
+                <input
+                  type="text"
+                  required
+                  value={newWorker.fullName}
+                  onChange={(e) => setNewWorker({ ...newWorker, fullName: e.target.value })}
+                  placeholder="e.g. Padma Kumari (ASHA)"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">Email (Login ID)</label>
+                <input
+                  type="email"
+                  required
+                  value={newWorker.email}
+                  onChange={(e) => setNewWorker({ ...newWorker, email: e.target.value })}
+                  placeholder="padma.asha@balseva.org"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Mobile</label>
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    value={newWorker.mobile}
+                    onChange={(e) =>
+                      setNewWorker({ ...newWorker, mobile: e.target.value.replace(/\D/g, '').slice(0, 10) })
+                    }
+                    placeholder="9876543210"
+                    className="font-mono-tabular mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">Role</label>
+                  <select
+                    value={newWorker.role}
+                    onChange={(e) =>
+                      setNewWorker({ ...newWorker, role: e.target.value as StaffUser['role'] })
+                    }
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm"
+                  >
+                    <option value="asha_worker">ASHA Worker</option>
+                    <option value="supervisor">Supervisor</option>
+                    <option value="super_admin">Super Admin</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Initial Password (min 6 chars)
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newWorker.password}
+                  onChange={(e) => setNewWorker({ ...newWorker, password: e.target.value })}
+                  placeholder="Set staff password"
+                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                />
+              </div>
+
+              {newWorker.role === 'asha_worker' && (
+                <div>
+                  <p className="text-xs font-semibold text-slate-700">Assign Colonies (Strict Scope)</p>
+                  <div className="mt-2 space-y-1.5">
+                    {colonies.map((c) => (
+                      <label key={c.id} className="flex items-center gap-2 text-xs text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={newWorker.assignedColonyIds.includes(c.id)}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setNewWorker((prev) => ({
+                              ...prev,
+                              assignedColonyIds: checked
+                                ? [...prev.assignedColonyIds, c.id]
+                                : prev.assignedColonyIds.filter((id) => id !== c.id),
+                            }));
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-emerald-800"
+                        />
+                        <span>{c.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-800 text-sm font-semibold text-white hover:bg-emerald-900"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Create Staff Account</span>
+              </button>
+            </form>
+          )}
+
+          <div className={isSuperAdmin ? 'lg:col-span-2' : 'lg:col-span-3'}>
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <div className="border-b border-slate-100 px-6 py-4">
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Authorized Staff Accounts ({workers.length})
+                </h2>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {workers.map((w) => (
+                  <div key={w.id} className="space-y-2 px-6 py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-slate-900">
+                          {w.fullName}{' '}
+                          <span className="font-mono-tabular text-xs font-normal text-slate-500">
+                            ({w.workerCode || w.role})
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-600">
+                          {w.email} · +91 {w.mobile} · Role:{' '}
+                          <strong className="text-emerald-800">{w.role.replace('_', ' ')}</strong>
+                        </p>
+                      </div>
+                      {isSuperAdmin && w.id !== user.id && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiClient.updateWorker(w.id, { isActive: !w.isActive });
+                            await loadCoreData();
+                          }}
+                          className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${
+                            w.isActive
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                              : 'border-rose-200 bg-rose-50 text-rose-800'
+                          }`}
+                        >
+                          {w.isActive ? 'Active' : 'Suspended'}
+                        </button>
+                      )}
+                    </div>
+
+                    {w.role === 'asha_worker' && (
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <span className="text-xs font-semibold text-slate-500">Assigned Colonies:</span>
+                        {colonies.map((c) => {
+                          const assigned = w.assignedColonyIds.includes(c.id);
+                          return (
+                            <label key={c.id} className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                              <input
+                                type="checkbox"
+                                disabled={!isSuperAdmin}
+                                checked={assigned}
+                                onChange={() => handleToggleWorkerColony(w, c.id)}
+                                className="h-4 w-4 rounded border-slate-300 text-emerald-800"
+                              />
+                              <span>{c.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: REPORTS & EXPORTS (EXCEL + PDF) */}
+      {tab === 'reports' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'daily', label: 'Daily Attendance Report' },
+                  { id: 'colony', label: 'Colony-Wise Report' },
+                  { id: 'monthly', label: 'Monthly Report' },
+                ] as const
+              ).map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setReportType(r.id)}
+                  className={`min-h-[40px] rounded-xl px-4 text-xs font-semibold transition-colors ${
+                    reportType === r.id
+                      ? 'bg-emerald-800 text-white'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+
+              {reportType === 'monthly' ? (
+                <input
+                  type="month"
+                  value={reportMonth}
+                  onChange={(e) => setReportMonth(e.target.value)}
+                  className="font-mono-tabular min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                />
+              ) : (
+                <input
+                  type="date"
+                  value={reportDate}
+                  onChange={(e) => setReportDate(e.target.value)}
+                  className="font-mono-tabular min-h-[40px] rounded-xl border border-slate-300 px-3 text-xs font-semibold"
+                />
+              )}
+            </div>
+
+            {reportData && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => exportReportToExcel(reportData)}
+                  className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-800 px-4 text-xs font-semibold text-white hover:bg-emerald-900 whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                  <span>Export Excel (.xlsx)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exportReportToPdf(reportData)}
+                  className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-900 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <span>Export PDF</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {reportData && (
+            <>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+                {[
+                  { label: 'Families Registered', val: reportData.totals.totalFamilies },
+                  { label: 'Children Registered', val: reportData.totals.totalChildren },
+                  { label: 'Queue Completed', val: reportData.totals.completedFamilies },
+                  { label: 'Pending / Waiting', val: reportData.totals.pendingFamilies },
+                  { label: 'Absent Families', val: reportData.totals.absentFamilies },
+                ].map((m) => (
+                  <div key={m.label} className="rounded-2xl border border-slate-200 bg-white p-4">
+                    <p className="text-xs text-slate-500">{m.label}</p>
+                    <p className="font-mono-tabular mt-1 text-2xl font-bold text-slate-900">
+                      {m.val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white">
+                <table className="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
+                      <th className="px-4 py-3">Colony</th>
+                      <th className="px-4 py-3 text-right">Families</th>
+                      <th className="px-4 py-3 text-right">Children</th>
+                      <th className="px-4 py-3 text-right">Queue Completed</th>
+                      <th className="px-4 py-3 text-right">Waiting</th>
+                      <th className="px-4 py-3 text-right">Absent</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {reportData.colonySummary.map((row) => (
+                      <tr key={row.colonyId}>
+                        <td className="px-4 py-3 font-semibold text-slate-900">
+                          {row.colonyName}{' '}
+                          <span className="font-mono-tabular text-xs font-normal text-slate-500">
+                            ({row.colonyCode})
+                          </span>
+                        </td>
+                        <td className="font-mono-tabular px-4 py-3 text-right">{row.totalFamilies}</td>
+                        <td className="font-mono-tabular px-4 py-3 text-right">{row.totalChildren}</td>
+                        <td className="font-mono-tabular px-4 py-3 text-right text-emerald-700 font-semibold">
+                          {row.completedFamilies}
+                        </td>
+                        <td className="font-mono-tabular px-4 py-3 text-right text-amber-700">
+                          {row.waitingFamilies}
+                        </td>
+                        <td className="font-mono-tabular px-4 py-3 text-right text-rose-700">
+                          {row.absentFamilies}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: AUDIT LOGS */}
+      {tab === 'audit' && (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="border-b border-slate-100 px-6 py-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Immutable Activity &amp; Correction Audit Trail ({auditLogs.length})
+            </h2>
+          </div>
+          {auditLogs.length === 0 ? (
+            <p className="p-6 text-sm text-slate-500">No administrative or correction logs recorded yet.</p>
+          ) : (
+            <div className="max-h-[540px] divide-y divide-slate-100 overflow-y-auto">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="px-6 py-3.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono-tabular font-bold text-emerald-900">
+                      {log.action}
+                    </span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {formatISTDateTime(log.createdAt)}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-slate-700">
+                    Actor: <strong>{log.actorName}</strong> ({log.actorRole}) · Entity: {log.entityType}
+                  </p>
+                  {log.reason && <p className="mt-0.5 text-slate-600">Reason: {log.reason}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 6: SQL & DEPLOYMENT */}
+      {tab === 'sql' && <SqlCodeHub />}
+    </div>
+  );
+}
