@@ -10,6 +10,8 @@ import {
   Plus,
   Printer,
   QrCode,
+  Search,
+  Trash2,
   Users,
 } from 'lucide-react';
 import type { AuditLogRecord, Colony, QrCodeRecord, StaffUser } from '../types.ts';
@@ -70,6 +72,17 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
     district: 'Hyderabad',
     dailyLimit: 100,
   });
+  const [colonySearch, setColonySearch] = useState('');
+  const [editingColonyId, setEditingColonyId] = useState<string | null>(null);
+  const [editColForm, setEditColForm] = useState({
+    name: '',
+    nameTelugu: '',
+    vaccinationCentre: '',
+    wardNumber: '',
+    district: '',
+    dailyLimit: 100,
+  });
+  const [confirmDeleteColonyId, setConfirmDeleteColonyId] = useState<string | null>(null);
 
   const [newWorker, setNewWorker] = useState({
     fullName: '',
@@ -175,6 +188,58 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
       await loadCoreData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update daily limit.');
+    }
+  };
+
+  const startEditingColony = (colony: Colony) => {
+    setConfirmDeleteColonyId(null);
+    setEditingColonyId(colony.id);
+    setEditColForm({
+      name: colony.name,
+      nameTelugu: colony.nameTelugu || '',
+      vaccinationCentre: colony.vaccinationCentre,
+      wardNumber: colony.wardNumber || '',
+      district: colony.district || 'Hyderabad',
+      dailyLimit: colony.dailyLimit,
+    });
+  };
+
+  const handleSaveColonyEdit = async (e: React.FormEvent, colonyId: string) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiClient.updateColony(colonyId, {
+        name: editColForm.name,
+        nameTelugu: editColForm.nameTelugu,
+        vaccinationCentre: editColForm.vaccinationCentre,
+        wardNumber: editColForm.wardNumber,
+        district: editColForm.district,
+        dailyLimit: editColForm.dailyLimit,
+      });
+      setEditingColonyId(null);
+      notify('Colony details updated successfully.');
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update colony.');
+    }
+  };
+
+  const handleDeleteColony = async (colony: Colony) => {
+    setError(null);
+    try {
+      const res = await apiClient.deleteColony(colony.id);
+      setConfirmDeleteColonyId(null);
+      if (editingColonyId === colony.id) setEditingColonyId(null);
+      if (res.archived) {
+        notify(
+          `${colony.name} has existing vaccination session records, so it was deactivated and archived.`,
+        );
+      } else {
+        notify(`Colony "${colony.name}" deleted.`);
+      }
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete colony.');
     }
   };
 
@@ -393,63 +458,265 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
 
           <div className={`space-y-4 ${isSuperAdmin ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-              <div className="border-b border-slate-100 px-6 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
                 <h2 className="font-display text-lg font-bold text-slate-900">
                   Registered Colonies ({colonies.length})
                 </h2>
+                <div className="relative w-full sm:w-64">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={colonySearch}
+                    onChange={(e) => setColonySearch(e.target.value)}
+                    placeholder="Search colony name or code..."
+                    className="min-h-[38px] w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400"
+                  />
+                </div>
               </div>
               <div className="divide-y divide-slate-100">
-                {colonies.map((col) => (
-                  <div
-                    key={col.id}
-                    className="flex flex-wrap items-center justify-between gap-4 px-6 py-4"
-                  >
-                    <div>
-                      <p className="font-display text-base font-bold text-slate-900">
-                        {col.name}{' '}
-                        <span className="font-mono-tabular text-xs font-medium text-emerald-800">
-                          {col.code}
-                        </span>
-                      </p>
-                      <p className="text-xs text-slate-600">
-                        {col.vaccinationCentre} · {col.wardNumber} · {col.district}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                        <span>Daily Limit:</span>
-                        <input
-                          type="number"
-                          min={1}
-                          max={500}
-                          disabled={!isSuperAdmin}
-                          defaultValue={col.dailyLimit}
-                          onBlur={(e) => {
-                            const val = Number(e.target.value);
-                            if (val && val !== col.dailyLimit) handleUpdateDailyLimit(col, val);
-                          }}
-                          className="font-mono-tabular w-20 rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm text-slate-900 disabled:bg-slate-50"
-                        />
-                      </label>
-                      {isSuperAdmin && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiClient.updateColony(col.id, { isActive: !col.isActive });
-                            await loadCoreData();
-                          }}
-                          className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${
-                            col.isActive
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                              : 'border-slate-300 bg-slate-100 text-slate-600'
-                          }`}
+                {colonies
+                  .filter((col) => {
+                    const q = colonySearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      col.name.toLowerCase().includes(q) ||
+                      col.nameTelugu.toLowerCase().includes(q) ||
+                      col.code.toLowerCase().includes(q) ||
+                      col.vaccinationCentre.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((col) => (
+                    <div key={col.id} className="space-y-3 px-6 py-4">
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div>
+                          <p className="font-display text-base font-bold text-slate-900">
+                            {col.name}{' '}
+                            {col.nameTelugu && (
+                              <span className="text-sm font-medium text-slate-600">
+                                ({col.nameTelugu})
+                              </span>
+                            )}{' '}
+                            <span className="font-mono-tabular text-xs font-medium text-emerald-800">
+                              {col.code}
+                            </span>
+                          </p>
+                          <p className="text-xs text-slate-600">
+                            {col.vaccinationCentre}
+                            {col.wardNumber ? ` · ${col.wardNumber}` : ''}
+                            {col.district ? ` · ${col.district}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                            <span>Limit:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={500}
+                              disabled={!isSuperAdmin}
+                              key={`${col.id}-${col.dailyLimit}`}
+                              defaultValue={col.dailyLimit}
+                              onBlur={(e) => {
+                                const val = Number(e.target.value);
+                                if (val && val !== col.dailyLimit) handleUpdateDailyLimit(col, val);
+                              }}
+                              className="font-mono-tabular w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-xs text-slate-900 disabled:bg-slate-50"
+                            />
+                          </label>
+                          {isSuperAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  editingColonyId === col.id
+                                    ? setEditingColonyId(null)
+                                    : startEditingColony(col)
+                                }
+                                className="flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{editingColonyId === col.id ? 'Cancel' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await apiClient.updateColony(col.id, { isActive: !col.isActive });
+                                  await loadCoreData();
+                                }}
+                                className={`min-h-[36px] rounded-lg border px-2.5 text-xs font-semibold ${
+                                  col.isActive
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                    : 'border-slate-300 bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {col.isActive ? 'Active' : 'Inactive'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingColonyId(null);
+                                  setConfirmDeleteColonyId(
+                                    confirmDeleteColonyId === col.id ? null : col.id,
+                                  );
+                                }}
+                                className="flex min-h-[36px] items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-xs font-semibold text-rose-800 hover:bg-rose-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Inline Edit Colony Form */}
+                      {isSuperAdmin && editingColonyId === col.id && (
+                        <form
+                          onSubmit={(e) => handleSaveColonyEdit(e, col.id)}
+                          className="grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 sm:grid-cols-2"
                         >
-                          {col.isActive ? 'Active' : 'Inactive'}
-                        </button>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              Colony Name (English) *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={editColForm.name}
+                              onChange={(e) =>
+                                setEditColForm({ ...editColForm, name: e.target.value })
+                              }
+                              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              Colony Name (Telugu)
+                            </label>
+                            <input
+                              type="text"
+                              value={editColForm.nameTelugu}
+                              onChange={(e) =>
+                                setEditColForm({ ...editColForm, nameTelugu: e.target.value })
+                              }
+                              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              ASHA Vaccination Centre *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={editColForm.vaccinationCentre}
+                              onChange={(e) =>
+                                setEditColForm({
+                                  ...editColForm,
+                                  vaccinationCentre: e.target.value,
+                                })
+                              }
+                              className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                            />
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Ward
+                              </label>
+                              <input
+                                type="text"
+                                value={editColForm.wardNumber}
+                                onChange={(e) =>
+                                  setEditColForm({ ...editColForm, wardNumber: e.target.value })
+                                }
+                                className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                District
+                              </label>
+                              <input
+                                type="text"
+                                value={editColForm.district}
+                                onChange={(e) =>
+                                  setEditColForm({ ...editColForm, district: e.target.value })
+                                }
+                                className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-700">
+                                Daily Limit
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                value={editColForm.dailyLimit}
+                                onChange={(e) =>
+                                  setEditColForm({
+                                    ...editColForm,
+                                    dailyLimit: Number(e.target.value),
+                                  })
+                                }
+                                className="font-mono-tabular mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex justify-end gap-2 sm:col-span-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditingColonyId(null)}
+                              className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              className="min-h-[36px] rounded-lg bg-emerald-800 px-4 text-xs font-semibold text-white hover:bg-emerald-900"
+                            >
+                              Save Colony Changes
+                            </button>
+                          </div>
+                        </form>
+                      )}
+
+                      {/* Inline Delete Confirmation */}
+                      {isSuperAdmin && confirmDeleteColonyId === col.id && (
+                        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900">
+                          <p>
+                            Delete colony <strong>{col.name}</strong> ({col.code}) and its QR codes?
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteColonyId(null)}
+                              className="min-h-[34px] rounded-lg border border-slate-300 bg-white px-3 font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteColony(col)}
+                              className="min-h-[34px] rounded-lg bg-rose-700 px-3 font-semibold text-white hover:bg-rose-800"
+                            >
+                              Confirm Delete
+                            </button>
+                          </div>
+                        </div>
                       )}
                     </div>
-                  </div>
-                ))}
+                  ))}
+                {colonies.length === 0 && (
+                  <p className="p-6 text-sm text-slate-500">
+                    No colonies added yet. Use the form on the left to add a colony.
+                  </p>
+                )}
               </div>
             </div>
           </div>

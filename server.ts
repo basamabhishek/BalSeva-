@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 import { balSevaStore } from './src/server/store.ts';
 import { isSupabaseServerEnabled, supabaseBackend } from './src/server/supabaseBackend.ts';
 import type { QueueStatus, StaffUser } from './src/types.ts';
@@ -524,6 +524,24 @@ async function startServer() {
     },
   );
 
+  app.delete(
+    '/api/admin/colonies/:colonyId',
+    requireStaffAuth,
+    requireSuperAdmin,
+    async (req: AuthedRequest, res) => {
+      try {
+        const colonyId = String(req.params.colonyId);
+        const result = isSupabaseServerEnabled()
+          ? await supabaseBackend.deleteColony(req.staffUser!, colonyId)
+          : balSevaStore.deleteColony(req.staffUser!, colonyId);
+        res.json(result);
+      } catch (err) {
+        const mapped = mapDomainError(err);
+        res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+      }
+    },
+  );
+
   app.get('/api/admin/workers', requireStaffAuth, async (req: AuthedRequest, res) => {
     try {
       const workers = isSupabaseServerEnabled()
@@ -608,20 +626,29 @@ async function startServer() {
     }
   });
 
+  // Clean JSON 404 for any unmatched API route
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   // --------------------------------------------------------------------------
   // Frontend Serving (Vite Dev Middleware or Production Static Build)
   // --------------------------------------------------------------------------
-  if (process.env.NODE_ENV !== 'production') {
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const distIndex = path.join(distDir, 'index.html');
+  const useViteDev = process.env.NODE_ENV === 'development' || !fs.existsSync(distIndex);
+
+  if (useViteDev) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(distIndex);
     });
   }
 

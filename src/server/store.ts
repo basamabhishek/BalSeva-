@@ -1342,6 +1342,49 @@ class BalSevaStore {
     return col;
   }
 
+  public deleteColony(
+    admin: StaffUser,
+    colonyId: string,
+  ): { deleted: boolean; archived: boolean; colonyName: string } {
+    if (admin.role !== 'super_admin') throw new Error('ADMIN_REQUIRED');
+    const col = this.db.colonies.find((c) => c.id === colonyId);
+    if (!col) throw new Error('COLONY_NOT_FOUND');
+
+    const before = { ...col };
+    const tokenIds = new Set(
+      this.db.tokens.filter((t) => t.colonyId === colonyId).map((t) => t.id),
+    );
+
+    this.db.colonies = this.db.colonies.filter((c) => c.id !== colonyId);
+    this.db.qrCodes = this.db.qrCodes.filter((q) => q.colonyId !== colonyId);
+    this.db.sessions = this.db.sessions.filter((s) => s.colonyId !== colonyId);
+    this.db.tokens = this.db.tokens.filter((t) => t.colonyId !== colonyId);
+    this.db.parents = this.db.parents.filter((p) => p.colonyId !== colonyId);
+    this.db.children = this.db.children.filter((c) => !tokenIds.has(c.tokenId));
+    this.db.statusLogs = this.db.statusLogs.filter((l) => !tokenIds.has(l.tokenId));
+    this.db.consents = this.db.consents.filter((c) => !tokenIds.has(c.tokenId));
+
+    for (const u of this.db.users) {
+      u.assignedColonyIds = u.assignedColonyIds.filter((id) => id !== colonyId);
+    }
+
+    this.appendAudit({
+      actorId: admin.id,
+      actorName: admin.fullName,
+      actorRole: admin.role,
+      action: 'COLONY_DELETED',
+      entityType: 'colonies',
+      entityId: colonyId,
+      colonyId: null,
+      reason: `Administrator deleted colony ${col.name} (${col.code})`,
+      beforeData: before as unknown as Record<string, unknown>,
+      afterData: { deleted: true, removedTokens: tokenIds.size },
+    });
+
+    this.save();
+    return { deleted: true, archived: false, colonyName: col.name };
+  }
+
   public listStaffUsers(requester: StaffUser): StaffUser[] {
     if (requester.role !== 'super_admin' && requester.role !== 'supervisor') {
       throw new Error('FORBIDDEN');

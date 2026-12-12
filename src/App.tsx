@@ -17,6 +17,7 @@ export default function App() {
   const [locale, setLocale] = useState<Locale>('en');
   const [qrToken, setQrToken] = useState<string | null>(null);
   const [isLockedByUrlQr, setIsLockedByUrlQr] = useState(false);
+  const [registerRefreshKey, setRegisterRefreshKey] = useState(0);
 
   const [staffUser, setStaffUser] = useState<StaffUser | null>(null);
   const [staffMode, setStaffMode] = useState<StaffMode>('queue');
@@ -43,6 +44,22 @@ export default function App() {
   const handleSelectQrFromDirectory = (nextToken: string | null) => {
     setQrToken(nextToken);
     setIsLockedByUrlQr(false);
+    if (nextToken === null) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('qr')) {
+        url.searchParams.delete('qr');
+        window.history.replaceState({}, '', url.pathname + url.search);
+      }
+      setRegisterRefreshKey((k) => k + 1);
+    }
+    setRoute('register');
+  };
+
+  const handleOpenRegisterNav = () => {
+    if (!isLockedByUrlQr) {
+      setQrToken(null);
+      setRegisterRefreshKey((k) => k + 1);
+    }
     setRoute('register');
   };
 
@@ -57,7 +74,7 @@ export default function App() {
           {/* Zone 1: Single-line Brand Wordmark with Application Logo */}
           <button
             type="button"
-            onClick={() => setRoute('register')}
+            onClick={handleOpenRegisterNav}
             className="flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-emerald-900 whitespace-nowrap shrink-0"
           >
             <img
@@ -75,7 +92,7 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={() => setRoute('register')}
+              onClick={handleOpenRegisterNav}
               className={`transition-colors whitespace-nowrap shrink-0 ${
                 route === 'register'
                   ? 'text-emerald-800 underline decoration-2 underline-offset-8'
@@ -127,6 +144,7 @@ export default function App() {
           <ParentRegistrationFlow
             initialQrToken={qrToken}
             isLockedByUrlQr={isLockedByUrlQr}
+            refreshKey={registerRefreshKey}
             locale={locale}
             onSelectQrToken={handleSelectQrFromDirectory}
             onGoToLookup={() => setRoute('lookup')}
@@ -237,7 +255,7 @@ export default function App() {
           <button
             key={item.id}
             type="button"
-            onClick={() => setRoute(item.id)}
+            onClick={() => (item.id === 'register' ? handleOpenRegisterNav() : setRoute(item.id))}
             className={`flex items-center justify-center text-xs font-semibold transition-colors ${
               route === item.id ? 'bg-emerald-50 text-emerald-900' : 'text-slate-600'
             }`}

@@ -201,6 +201,12 @@ export const apiClient = {
       body: JSON.stringify(patch),
     }),
 
+  deleteColony: (colonyId: string) =>
+    requestJson<{ deleted: boolean; archived: boolean; colonyName: string }>(
+      `/api/admin/colonies/${encodeURIComponent(colonyId)}`,
+      { method: 'DELETE' },
+    ),
+
   listWorkers: () => requestJson<{ workers: StaffUser[] }>('/api/admin/workers'),
 
   createWorker: (payload: {

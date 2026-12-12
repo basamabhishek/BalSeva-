@@ -33,6 +33,7 @@ import { TokenReceiptView } from './TokenReceiptView.tsx';
 interface ParentRegistrationFlowProps {
   initialQrToken: string | null;
   isLockedByUrlQr: boolean;
+  refreshKey?: number;
   locale: Locale;
   onSelectQrToken: (qrToken: string | null) => void;
   onGoToLookup: () => void;
@@ -47,6 +48,7 @@ const EMPTY_CHILD = (): ChildInput => ({
 export function ParentRegistrationFlow({
   initialQrToken,
   isLockedByUrlQr,
+  refreshKey = 0,
   locale,
   onSelectQrToken,
   onGoToLookup,
@@ -57,6 +59,7 @@ export function ParentRegistrationFlow({
   const [qrContext, setQrContext] = useState<PublicQrContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   // Registration steps: 1 = Parent Info, 2 = Children Info, 3 = Review & Consent
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -80,25 +83,16 @@ export function ParentRegistrationFlow({
     setLoading(true);
     setLoadError(null);
 
-    if (initialQrToken) {
-      apiClient
-        .getQrContext(initialQrToken)
-        .then((ctx) => {
+    const loadData = async (attempt = 0) => {
+      try {
+        if (initialQrToken) {
+          const ctx = await apiClient.getQrContext(initialQrToken);
           if (!active) return;
           setQrContext(ctx);
           setLoading(false);
-        })
-        .catch((err) => {
-          if (!active) return;
+        } else {
           setQrContext(null);
-          setLoadError(err instanceof Error ? err.message : 'Unable to load QR registration centre.');
-          setLoading(false);
-        });
-    } else {
-      setQrContext(null);
-      apiClient
-        .getPublicColonies()
-        .then(async (res) => {
+          const res = await apiClient.getPublicColonies();
           if (!active) return;
           setDirectory(res.colonies);
           setLoading(false);
@@ -111,18 +105,35 @@ export function ParentRegistrationFlow({
             }
           }
           if (active) setDirectoryQrImages(qrMap);
-        })
-        .catch((err) => {
-          if (!active) return;
-          setLoadError(err instanceof Error ? err.message : 'Unable to load vaccination centres.');
-          setLoading(false);
-        });
-    }
+        }
+      } catch (err) {
+        if (!active) return;
+        const status = (err as Error & { status?: number }).status;
+        // Retry once automatically on transient restart/network errors
+        if (attempt === 0 && (!status || status >= 500 || (!initialQrToken && status === 404))) {
+          setTimeout(() => {
+            if (active) void loadData(1);
+          }, 900);
+          return;
+        }
+        setQrContext(null);
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : initialQrToken
+              ? 'Unable to load QR registration centre.'
+              : 'Unable to load vaccination centres.',
+        );
+        setLoading(false);
+      }
+    };
+
+    void loadData(0);
 
     return () => {
       active = false;
     };
-  }, [initialQrToken]);
+  }, [initialQrToken, refreshKey, retryTick]);
 
   const handleNumChildrenChange = (count: number) => {
     const clamped = Math.min(5, Math.max(1, count));
@@ -277,18 +288,22 @@ export function ParentRegistrationFlow({
       <div className="mx-auto max-w-xl rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm">
         <AlertCircle className="mx-auto h-10 w-10 text-rose-600" aria-hidden="true" />
         <h2 className="mt-3 font-display text-lg font-bold text-slate-900">
-          QR Code Unavailable
+          {initialQrToken ? 'QR Code Unavailable' : 'Unable to Load Vaccination Centres'}
         </h2>
         <p className="mt-1.5 text-sm text-slate-600">{loadError}</p>
-        {!isLockedByUrlQr && (
-          <button
-            type="button"
-            onClick={() => onSelectQrToken(null)}
-            className="mt-5 min-h-[44px] rounded-xl bg-emerald-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900"
-          >
-            View Active Centres
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            if (initialQrToken) {
+              onSelectQrToken(null);
+            } else {
+              setRetryTick((n) => n + 1);
+            }
+          }}
+          className="mt-5 min-h-[44px] rounded-xl bg-emerald-800 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-900"
+        >
+          {initialQrToken ? 'View Active Centres' : 'Reload Active Centres'}
+        </button>
       </div>
     );
   }

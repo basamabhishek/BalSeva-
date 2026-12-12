@@ -1240,6 +1240,69 @@ class SupabaseBalSevaBackend {
     return mapColony(data as Record<string, unknown>);
   }
 
+  public async deleteColony(
+    admin: StaffUser,
+    colonyId: string,
+  ): Promise<{ deleted: boolean; archived: boolean; colonyName: string }> {
+    if (admin.role !== 'super_admin') throw new Error('ADMIN_REQUIRED');
+    const sb = getAdminClient();
+
+    const { data: colRow, error: fetchErr } = await sb
+      .from('colonies')
+      .select('*')
+      .eq('id', colonyId)
+      .maybeSingle();
+    checkMigrationError(fetchErr);
+    if (!colRow) throw new Error('COLONY_NOT_FOUND');
+
+    const colonyName = String(colRow.name);
+
+    // Attempt direct deletion (cascades qr_codes and colony_assignments)
+    const { error: delErr } = await sb.from('colonies').delete().eq('id', colonyId);
+
+    if (!delErr) {
+      await this.appendAudit({
+        actorId: admin.id,
+        actorName: admin.fullName,
+        actorRole: admin.role,
+        action: 'COLONY_DELETED',
+        entityType: 'colonies',
+        entityId: colonyId,
+        colonyId: null,
+        reason: `Administrator deleted colony ${colonyName}`,
+        beforeData: colRow as Record<string, unknown>,
+        afterData: { deleted: true },
+      });
+      return { deleted: true, archived: false, colonyName };
+    }
+
+    // If PostgreSQL retention / foreign-key constraint protects existing sessions or tokens,
+    // archive the colony and deactivate its QR codes & worker assignments cleanly.
+    if (delErr.code === '23503') {
+      const nowIso = new Date().toISOString();
+      await sb.from('colonies').update({ is_active: false, updated_at: nowIso }).eq('id', colonyId);
+      await sb.from('qr_codes').update({ is_active: false, updated_at: nowIso }).eq('colony_id', colonyId);
+      await sb.from('colony_assignments').delete().eq('colony_id', colonyId);
+
+      await this.appendAudit({
+        actorId: admin.id,
+        actorName: admin.fullName,
+        actorRole: admin.role,
+        action: 'COLONY_ARCHIVED_ON_DELETE',
+        entityType: 'colonies',
+        entityId: colonyId,
+        colonyId,
+        reason: `Colony ${colonyName} archived (deactivated) because historical session records exist`,
+        beforeData: colRow as Record<string, unknown>,
+        afterData: { is_active: false, archived: true },
+      });
+      return { deleted: false, archived: true, colonyName };
+    }
+
+    checkMigrationError(delErr);
+    return { deleted: true, archived: false, colonyName };
+  }
+
   public async listStaffUsers(requester: StaffUser): Promise<StaffUser[]> {
     if (requester.role !== 'super_admin' && requester.role !== 'supervisor') {
       throw new Error('FORBIDDEN');
