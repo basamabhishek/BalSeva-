@@ -4,8 +4,8 @@ import {
   Building2,
   CheckCircle2,
   Download,
+  Edit3,
   FileSpreadsheet,
-  FileText,
   History,
   Plus,
   Printer,
@@ -23,9 +23,8 @@ import {
   exportReportToPdf,
   generateQrDataUrl,
 } from '../lib/exportUtils.ts';
-import { SqlCodeHub } from './SqlCodeHub.tsx';
 
-type AdminTab = 'colonies' | 'qr' | 'workers' | 'reports' | 'audit' | 'sql';
+type AdminTab = 'colonies' | 'qr' | 'workers' | 'reports' | 'audit';
 
 interface AdminModulesProps {
   user: StaffUser;
@@ -74,11 +73,18 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
 
   const [newWorker, setNewWorker] = useState({
     fullName: '',
+    workerCode: '',
     email: '',
     mobile: '',
     password: '',
     role: 'asha_worker' as StaffUser['role'],
     assignedColonyIds: [] as string[],
+  });
+  const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
+  const [editWorkerForm, setEditWorkerForm] = useState({
+    fullName: '',
+    mobile: '',
+    newPassword: '',
   });
 
   const [newQr, setNewQr] = useState({
@@ -176,19 +182,49 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
     e.preventDefault();
     setError(null);
     try {
-      await apiClient.createWorker(newWorker);
+      await apiClient.createWorker({
+        ...newWorker,
+        workerCode: newWorker.workerCode.trim() || undefined,
+      });
       setNewWorker({
         fullName: '',
+        workerCode: '',
         email: '',
         mobile: '',
         password: '',
         role: 'asha_worker',
         assignedColonyIds: [],
       });
-      notify('Staff account created with hashed credentials.');
+      notify('ASHA worker account created successfully.');
       await loadCoreData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create worker account.');
+    }
+  };
+
+  const startEditingWorker = (worker: StaffUser) => {
+    setEditingWorkerId(worker.id);
+    setEditWorkerForm({
+      fullName: worker.fullName,
+      mobile: worker.mobile,
+      newPassword: '',
+    });
+  };
+
+  const handleSaveWorkerEdit = async (e: React.FormEvent, workerId: string) => {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiClient.updateWorker(workerId, {
+        fullName: editWorkerForm.fullName,
+        mobile: editWorkerForm.mobile,
+        newPassword: editWorkerForm.newPassword.trim() || undefined,
+      });
+      setEditingWorkerId(null);
+      notify('ASHA worker details updated.');
+      await loadCoreData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update worker details.');
     }
   };
 
@@ -234,7 +270,6 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
             { id: 'workers', label: 'ASHA Workers & Roles', icon: Users },
             { id: 'reports', label: 'Reports (Excel & PDF)', icon: FileSpreadsheet },
             { id: 'audit', label: 'Audit Logs', icon: History },
-            { id: 'sql', label: 'SQL Schema & Guides', icon: FileText },
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -597,45 +632,22 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
               className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6"
             >
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Create Worker / Staff Login
+                Add ASHA Worker / Staff
               </h2>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">Full Name</label>
+                <label className="block text-xs font-semibold text-slate-700">
+                  ASHA Worker / Staff Name <span className="text-rose-600">*</span>
+                </label>
                 <input
                   type="text"
                   required
                   value={newWorker.fullName}
                   onChange={(e) => setNewWorker({ ...newWorker, fullName: e.target.value })}
-                  placeholder="e.g. Padma Kumari (ASHA)"
-                  className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">Email (Login ID)</label>
-                <input
-                  type="email"
-                  required
-                  value={newWorker.email}
-                  onChange={(e) => setNewWorker({ ...newWorker, email: e.target.value })}
-                  placeholder="padma.asha@balseva.org"
+                  placeholder="e.g. Padma Kumari"
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">Mobile</label>
-                  <input
-                    type="tel"
-                    required
-                    maxLength={10}
-                    value={newWorker.mobile}
-                    onChange={(e) =>
-                      setNewWorker({ ...newWorker, mobile: e.target.value.replace(/\D/g, '').slice(0, 10) })
-                    }
-                    placeholder="9876543210"
-                    className="font-mono-tabular mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
-                  />
-                </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">Role</label>
                   <select
@@ -650,20 +662,65 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
                     <option value="super_admin">Super Admin</option>
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Worker ID (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newWorker.workerCode}
+                    onChange={(e) =>
+                      setNewWorker({ ...newWorker, workerCode: e.target.value.toUpperCase() })
+                    }
+                    placeholder="e.g. ASHA-101"
+                    className="font-mono-tabular mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700">
-                  Initial Password (min 6 chars)
+                  Email (Login ID) <span className="text-rose-600">*</span>
                 </label>
                 <input
-                  type="password"
+                  type="email"
                   required
-                  minLength={6}
-                  value={newWorker.password}
-                  onChange={(e) => setNewWorker({ ...newWorker, password: e.target.value })}
-                  placeholder="Set staff password"
+                  value={newWorker.email}
+                  onChange={(e) => setNewWorker({ ...newWorker, email: e.target.value })}
+                  placeholder="padma.asha@balseva.org"
                   className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
                 />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Mobile <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    maxLength={10}
+                    value={newWorker.mobile}
+                    onChange={(e) =>
+                      setNewWorker({ ...newWorker, mobile: e.target.value.replace(/\D/g, '').slice(0, 10) })
+                    }
+                    placeholder="9876543210"
+                    className="font-mono-tabular mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Password <span className="text-rose-600">*</span>
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newWorker.password}
+                    onChange={(e) => setNewWorker({ ...newWorker, password: e.target.value })}
+                    placeholder="Min 6 chars"
+                    className="mt-1 min-h-[44px] w-full rounded-xl border border-slate-300 px-3 text-sm"
+                  />
+                </div>
               </div>
 
               {newWorker.role === 'asha_worker' && (
@@ -698,7 +755,7 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
                 className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-800 text-sm font-semibold text-white hover:bg-emerald-900"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>Create Staff Account</span>
+                <span>Add ASHA Worker</span>
               </button>
             </form>
           )}
@@ -707,12 +764,12 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
               <div className="border-b border-slate-100 px-6 py-4">
                 <h2 className="font-display text-lg font-bold text-slate-900">
-                  Authorized Staff Accounts ({workers.length})
+                  ASHA Workers &amp; Authorized Staff ({workers.length})
                 </h2>
               </div>
               <div className="divide-y divide-slate-100">
                 {workers.map((w) => (
-                  <div key={w.id} className="space-y-2 px-6 py-4">
+                  <div key={w.id} className="space-y-3 px-6 py-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <p className="font-semibold text-slate-900">
@@ -726,23 +783,100 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
                           <strong className="text-emerald-800">{w.role.replace('_', ' ')}</strong>
                         </p>
                       </div>
-                      {isSuperAdmin && w.id !== user.id && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiClient.updateWorker(w.id, { isActive: !w.isActive });
-                            await loadCoreData();
-                          }}
-                          className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${
-                            w.isActive
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                              : 'border-rose-200 bg-rose-50 text-rose-800'
-                          }`}
-                        >
-                          {w.isActive ? 'Active' : 'Suspended'}
-                        </button>
+                      {isSuperAdmin && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              editingWorkerId === w.id
+                                ? setEditingWorkerId(null)
+                                : startEditingWorker(w)
+                            }
+                            className="flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{editingWorkerId === w.id ? 'Cancel' : 'Edit Name'}</span>
+                          </button>
+                          {w.id !== user.id && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await apiClient.updateWorker(w.id, { isActive: !w.isActive });
+                                await loadCoreData();
+                              }}
+                              className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold ${
+                                w.isActive
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                  : 'border-rose-200 bg-rose-50 text-rose-800'
+                              }`}
+                            >
+                              {w.isActive ? 'Active' : 'Suspended'}
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
+
+                    {isSuperAdmin && editingWorkerId === w.id && (
+                      <form
+                        onSubmit={(e) => handleSaveWorkerEdit(e, w.id)}
+                        className="grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 sm:grid-cols-4 sm:items-end"
+                      >
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">
+                            Worker Full Name
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={editWorkerForm.fullName}
+                            onChange={(e) =>
+                              setEditWorkerForm({ ...editWorkerForm, fullName: e.target.value })
+                            }
+                            className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">
+                            Mobile
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            maxLength={10}
+                            value={editWorkerForm.mobile}
+                            onChange={(e) =>
+                              setEditWorkerForm({
+                                ...editWorkerForm,
+                                mobile: e.target.value.replace(/\D/g, '').slice(0, 10),
+                              })
+                            }
+                            className="font-mono-tabular mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">
+                            Reset Password (Optional)
+                          </label>
+                          <input
+                            type="password"
+                            minLength={6}
+                            value={editWorkerForm.newPassword}
+                            onChange={(e) =>
+                              setEditWorkerForm({ ...editWorkerForm, newPassword: e.target.value })
+                            }
+                            placeholder="Leave blank to keep"
+                            className="mt-1 min-h-[38px] w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          className="min-h-[38px] rounded-lg bg-emerald-800 px-3 text-xs font-semibold text-white hover:bg-emerald-900"
+                        >
+                          Save Changes
+                        </button>
+                      </form>
+                    )}
 
                     {w.role === 'asha_worker' && (
                       <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -930,9 +1064,6 @@ export function AdminModules({ user, onOpenQrLink }: AdminModulesProps) {
           )}
         </div>
       )}
-
-      {/* TAB 6: SQL & DEPLOYMENT */}
-      {tab === 'sql' && <SqlCodeHub />}
     </div>
   );
 }

@@ -9,7 +9,6 @@ import type {
   PublicQrContext,
   QrCodeRecord,
   QueueStatus,
-  SqlMigrationArtifact,
   StaffUser,
   TokenReceiptData,
   VaccinationSession,
@@ -77,9 +76,6 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-
-  getSqlMigrations: () =>
-    requestJson<{ artifacts: SqlMigrationArtifact[] }>('/api/public/sql-migrations'),
 
   // Auth
   getAuthStatus: () =>

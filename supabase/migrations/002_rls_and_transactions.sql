@@ -163,7 +163,10 @@ BEGIN
 
   -- 5. Enforce daily capacity limit (default 100)
   IF v_session.last_token_number >= v_session.daily_limit THEN
-    IF p_allow_worker_waitlist AND v_colony.allow_waitlist AND public.get_my_role() IN ('super_admin', 'asha_worker') THEN
+    IF p_allow_worker_waitlist AND v_colony.allow_waitlist AND (
+      public.get_my_role() IN ('super_admin', 'asha_worker')
+      OR current_setting('request.jwt.claim.role', true) = 'service_role'
+    ) THEN
       v_is_waitlist := TRUE;
       v_next_num := v_session.last_waitlist_number + 1;
       v_token_display := 'WL-' || lpad(v_next_num::text, 2, '0');
@@ -278,51 +281,63 @@ ALTER TABLE public.consent_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- PROFILES: Own profile or Admin/Supervisor read; Super Admin full control
+DROP POLICY IF EXISTS "profiles_select_self_or_admin" ON public.profiles;
 CREATE POLICY "profiles_select_self_or_admin" ON public.profiles
   FOR SELECT USING (id = auth.uid() OR public.get_my_role() IN ('super_admin', 'supervisor'));
 
+DROP POLICY IF EXISTS "profiles_admin_all" ON public.profiles;
 CREATE POLICY "profiles_admin_all" ON public.profiles
   FOR ALL USING (public.get_my_role() = 'super_admin');
 
 -- COLONIES: Active colonies readable for QR lookup (only safe metadata via app), Admin full control
+DROP POLICY IF EXISTS "colonies_public_read_active" ON public.colonies;
 CREATE POLICY "colonies_public_read_active" ON public.colonies
   FOR SELECT USING (is_active = TRUE OR public.get_my_role() IN ('super_admin', 'supervisor'));
 
+DROP POLICY IF EXISTS "colonies_admin_write" ON public.colonies;
 CREATE POLICY "colonies_admin_write" ON public.colonies
   FOR ALL USING (public.get_my_role() = 'super_admin');
 
 -- ASHA WORKERS & ASSIGNMENTS: Admin & Supervisor read; Worker sees own record
+DROP POLICY IF EXISTS "workers_select_authorized" ON public.asha_workers;
 CREATE POLICY "workers_select_authorized" ON public.asha_workers
   FOR SELECT USING (
     profile_id = auth.uid() OR public.get_my_role() IN ('super_admin', 'supervisor')
   );
 
+DROP POLICY IF EXISTS "workers_admin_write" ON public.asha_workers;
 CREATE POLICY "workers_admin_write" ON public.asha_workers
   FOR ALL USING (public.get_my_role() = 'super_admin');
 
+DROP POLICY IF EXISTS "assignments_select_authorized" ON public.colony_assignments;
 CREATE POLICY "assignments_select_authorized" ON public.colony_assignments
   FOR SELECT USING (
     public.get_my_role() IN ('super_admin', 'supervisor')
     OR EXISTS (SELECT 1 FROM public.asha_workers aw WHERE aw.id = worker_id AND aw.profile_id = auth.uid())
   );
 
+DROP POLICY IF EXISTS "assignments_admin_write" ON public.colony_assignments;
 CREATE POLICY "assignments_admin_write" ON public.colony_assignments
   FOR ALL USING (public.get_my_role() = 'super_admin');
 
 -- QR CODES: Active QR codes verifiable by token; Admin full write
+DROP POLICY IF EXISTS "qr_codes_select_active_or_staff" ON public.qr_codes;
 CREATE POLICY "qr_codes_select_active_or_staff" ON public.qr_codes
   FOR SELECT USING (is_active = TRUE OR public.get_my_role() IN ('super_admin', 'supervisor', 'asha_worker'));
 
+DROP POLICY IF EXISTS "qr_codes_admin_write" ON public.qr_codes;
 CREATE POLICY "qr_codes_admin_write" ON public.qr_codes
   FOR ALL USING (public.get_my_role() = 'super_admin');
 
 -- VACCINATION SESSIONS: Scoped to assigned colonies for ASHA workers
+DROP POLICY IF EXISTS "sessions_select_staff" ON public.vaccination_sessions;
 CREATE POLICY "sessions_select_staff" ON public.vaccination_sessions
   FOR SELECT USING (
     public.get_my_role() IN ('super_admin', 'supervisor')
     OR (public.get_my_role() = 'asha_worker' AND public.is_assigned_to_colony(colony_id))
   );
 
+DROP POLICY IF EXISTS "sessions_close_by_worker_or_admin" ON public.vaccination_sessions;
 CREATE POLICY "sessions_close_by_worker_or_admin" ON public.vaccination_sessions
   FOR UPDATE USING (
     public.get_my_role() = 'super_admin'
@@ -330,12 +345,14 @@ CREATE POLICY "sessions_close_by_worker_or_admin" ON public.vaccination_sessions
   );
 
 -- PARENTS: NEVER publicly readable! Strictly scoped to assigned colony workers, supervisors, and admins
+DROP POLICY IF EXISTS "parents_select_scoped" ON public.parents;
 CREATE POLICY "parents_select_scoped" ON public.parents
   FOR SELECT USING (
     public.get_my_role() IN ('super_admin', 'supervisor')
     OR (public.get_my_role() = 'asha_worker' AND public.is_assigned_to_colony(colony_id))
   );
 
+DROP POLICY IF EXISTS "parents_update_scoped" ON public.parents;
 CREATE POLICY "parents_update_scoped" ON public.parents
   FOR UPDATE USING (
     public.get_my_role() = 'super_admin'
@@ -343,12 +360,14 @@ CREATE POLICY "parents_update_scoped" ON public.parents
   );
 
 -- DAILY TOKENS: Strictly no public SELECT (parents receive only their own token from RPC response)
+DROP POLICY IF EXISTS "tokens_select_scoped" ON public.daily_tokens;
 CREATE POLICY "tokens_select_scoped" ON public.daily_tokens
   FOR SELECT USING (
     public.get_my_role() IN ('super_admin', 'supervisor')
     OR (public.get_my_role() = 'asha_worker' AND public.is_assigned_to_colony(colony_id))
   );
 
+DROP POLICY IF EXISTS "tokens_update_open_session_only" ON public.daily_tokens;
 CREATE POLICY "tokens_update_open_session_only" ON public.daily_tokens
   FOR UPDATE USING (
     public.get_my_role() = 'super_admin'
@@ -360,6 +379,7 @@ CREATE POLICY "tokens_update_open_session_only" ON public.daily_tokens
   );
 
 -- CHILDREN: Strictly scoped via token's colony; zero public access
+DROP POLICY IF EXISTS "children_select_scoped" ON public.children;
 CREATE POLICY "children_select_scoped" ON public.children
   FOR SELECT USING (
     public.get_my_role() IN ('super_admin', 'supervisor')
@@ -369,6 +389,7 @@ CREATE POLICY "children_select_scoped" ON public.children
     )
   );
 
+DROP POLICY IF EXISTS "children_update_open_session_only" ON public.children;
 CREATE POLICY "children_update_open_session_only" ON public.children
   FOR UPDATE USING (
     public.get_my_role() = 'super_admin'
@@ -383,6 +404,7 @@ CREATE POLICY "children_update_open_session_only" ON public.children
   );
 
 -- REGISTRATION STATUS & CONSENT RECORDS
+DROP POLICY IF EXISTS "reg_status_select_scoped" ON public.registration_status;
 CREATE POLICY "reg_status_select_scoped" ON public.registration_status
   FOR SELECT USING (
     public.get_my_role() IN ('super_admin', 'supervisor')
@@ -392,18 +414,22 @@ CREATE POLICY "reg_status_select_scoped" ON public.registration_status
     )
   );
 
+DROP POLICY IF EXISTS "reg_status_insert_staff" ON public.registration_status;
 CREATE POLICY "reg_status_insert_staff" ON public.registration_status
   FOR INSERT WITH CHECK (
     public.get_my_role() IN ('super_admin', 'asha_worker')
   );
 
+DROP POLICY IF EXISTS "consent_select_admin_only" ON public.consent_records;
 CREATE POLICY "consent_select_admin_only" ON public.consent_records
   FOR SELECT USING (public.get_my_role() IN ('super_admin', 'supervisor'));
 
 -- AUDIT LOGS: Append-only by staff; readable by Admin & Supervisor
+DROP POLICY IF EXISTS "audit_select_admin_supervisor" ON public.audit_logs;
 CREATE POLICY "audit_select_admin_supervisor" ON public.audit_logs
   FOR SELECT USING (public.get_my_role() IN ('super_admin', 'supervisor'));
 
+DROP POLICY IF EXISTS "audit_insert_staff" ON public.audit_logs;
 CREATE POLICY "audit_insert_staff" ON public.audit_logs
   FOR INSERT WITH CHECK (public.get_my_role() IN ('super_admin', 'supervisor', 'asha_worker'));
 

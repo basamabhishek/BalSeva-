@@ -242,9 +242,3 @@ export interface DashboardStats {
   }>;
 }
 
-export interface SqlMigrationArtifact {
-  filename: string;
-  title: string;
-  description: string;
-  content: string;
-}

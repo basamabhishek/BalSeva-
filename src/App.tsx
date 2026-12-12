@@ -5,12 +5,11 @@ import { apiClient } from './lib/apiClient.ts';
 import { t } from './lib/i18n.ts';
 import { ParentRegistrationFlow } from './components/ParentRegistrationFlow.tsx';
 import { TokenLookupView } from './components/TokenLookupView.tsx';
-import { SqlCodeHub } from './components/SqlCodeHub.tsx';
 import { StaffAuthGate } from './components/StaffAuthGate.tsx';
 import { AshaQueueDashboard } from './components/AshaQueueDashboard.tsx';
 import { AdminModules } from './components/AdminModules.tsx';
 
-type AppRoute = 'register' | 'lookup' | 'sql' | 'staff';
+type AppRoute = 'register' | 'lookup' | 'staff';
 type StaffMode = 'queue' | 'admin';
 
 export default function App() {
@@ -98,17 +97,6 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setRoute('sql')}
-              className={`transition-colors whitespace-nowrap shrink-0 ${
-                route === 'sql'
-                  ? 'text-emerald-800 underline decoration-2 underline-offset-8'
-                  : 'hover:text-slate-900'
-              }`}
-            >
-              SQL Code
-            </button>
-            <button
-              type="button"
               onClick={() => setRoute('staff')}
               className={`transition-colors whitespace-nowrap shrink-0 ${
                 route === 'staff'
@@ -151,8 +139,6 @@ export default function App() {
             onStartRegistration={() => setRoute('register')}
           />
         )}
-
-        {route === 'sql' && <SqlCodeHub />}
 
         {route === 'staff' && (
           <>
@@ -241,12 +227,11 @@ export default function App() {
       {/* Compact Mobile Thumb-Zone Bottom Navigation (<= 15% viewport height) */}
       <nav
         aria-label="Mobile navigation"
-        className="no-print fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
+        className="no-print fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-3 border-t border-slate-200 bg-white/95 backdrop-blur-md md:hidden"
       >
         {[
           { id: 'register' as const, label: 'Register' },
           { id: 'lookup' as const, label: 'My Token' },
-          { id: 'sql' as const, label: 'SQL Code' },
           { id: 'staff' as const, label: 'Staff' },
         ].map((item) => (
           <button
