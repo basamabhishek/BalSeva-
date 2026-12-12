@@ -1257,7 +1257,31 @@ class SupabaseBalSevaBackend {
 
     const colonyName = String(colRow.name);
 
-    // Attempt direct deletion (cascades qr_codes and colony_assignments)
+    // Prefer delete_or_archive_colony RPC (cleanly removes empty sessions if 0 tokens exist)
+    const { data: rpcRes, error: rpcErr } = await sb.rpc('delete_or_archive_colony', {
+      p_colony_id: colonyId,
+    });
+    if (!rpcErr && rpcRes) {
+      const r = rpcRes as Record<string, unknown>;
+      const archived = Boolean(r.archived);
+      await this.appendAudit({
+        actorId: admin.id,
+        actorName: admin.fullName,
+        actorRole: admin.role,
+        action: archived ? 'COLONY_ARCHIVED_ON_DELETE' : 'COLONY_DELETED',
+        entityType: 'colonies',
+        entityId: colonyId,
+        colonyId: archived ? colonyId : null,
+        reason: archived
+          ? `Colony ${colonyName} archived (deactivated) because historical registrations exist`
+          : `Administrator deleted colony ${colonyName}`,
+        beforeData: colRow as Record<string, unknown>,
+        afterData: { deleted: !archived, archived },
+      });
+      return { deleted: !archived, archived, colonyName };
+    }
+
+    // Fallback: direct deletion (cascades qr_codes and colony_assignments)
     const { error: delErr } = await sb.from('colonies').delete().eq('id', colonyId);
 
     if (!delErr) {

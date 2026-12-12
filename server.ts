@@ -165,8 +165,13 @@ async function startServer() {
     next();
   });
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('X-BalSeva-API', '1');
+    next();
+  });
+
   // --------------------------------------------------------------------------
-  // Public Endpoints (Parent QR Registration & SQL Migration Viewer)
+  // Public Endpoints (Parent QR Registration)
   // --------------------------------------------------------------------------
   app.get('/api/public/colonies', async (_req, res) => {
     try {

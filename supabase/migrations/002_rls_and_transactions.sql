@@ -436,3 +436,87 @@ CREATE POLICY "audit_insert_staff" ON public.audit_logs
 -- Grant execute permissions for parent registration RPC
 GRANT EXECUTE ON FUNCTION public.register_family_and_issue_token TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.current_ist_date TO anon, authenticated;
+
+-- ----------------------------------------------------------------------------
+-- Recent Update: Keep asha_workers synced automatically when Admin edits a profile name/mobile
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.sync_profile_to_asha_worker()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  UPDATE public.asha_workers
+  SET full_name = NEW.full_name,
+      mobile = COALESCE(NEW.mobile, mobile),
+      is_active = NEW.is_active,
+      updated_at = now()
+  WHERE profile_id = NEW.id;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_sync_profile_to_asha_worker ON public.profiles;
+CREATE TRIGGER trg_sync_profile_to_asha_worker
+  AFTER UPDATE OF full_name, mobile, is_active ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.sync_profile_to_asha_worker();
+
+-- ----------------------------------------------------------------------------
+-- Recent Update: Allow Super Admin to delete a colony (or archive it if tokens exist)
+-- ----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.delete_or_archive_colony(p_colony_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_colony public.colonies;
+  v_token_count INTEGER;
+BEGIN
+  IF NOT (
+    public.get_my_role() = 'super_admin'
+    OR current_setting('request.jwt.claim.role', true) = 'service_role'
+  ) THEN
+    RAISE EXCEPTION 'ADMIN_REQUIRED';
+  END IF;
+
+  SELECT * INTO v_colony FROM public.colonies WHERE id = p_colony_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'COLONY_NOT_FOUND';
+  END IF;
+
+  SELECT count(*) INTO v_token_count
+  FROM public.daily_tokens
+  WHERE colony_id = p_colony_id;
+
+  IF v_token_count > 0 THEN
+    -- Preserve historical vaccination registrations; deactivate colony & QR codes
+    UPDATE public.colonies SET is_active = FALSE, updated_at = now() WHERE id = p_colony_id;
+    UPDATE public.qr_codes SET is_active = FALSE, updated_at = now() WHERE colony_id = p_colony_id;
+    DELETE FROM public.colony_assignments WHERE colony_id = p_colony_id;
+
+    RETURN jsonb_build_object(
+      'deleted', FALSE,
+      'archived', TRUE,
+      'colony_name', v_colony.name
+    );
+  END IF;
+
+  -- No tokens recorded for this colony: remove empty auto-created sessions & delete colony
+  ALTER TABLE public.vaccination_sessions DISABLE TRIGGER trg_no_delete_sessions;
+  DELETE FROM public.vaccination_sessions WHERE colony_id = p_colony_id;
+  ALTER TABLE public.vaccination_sessions ENABLE TRIGGER trg_no_delete_sessions;
+
+  DELETE FROM public.colonies WHERE id = p_colony_id;
+
+  RETURN jsonb_build_object(
+    'deleted', TRUE,
+    'archived', FALSE,
+    'colony_name', v_colony.name
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.delete_or_archive_colony TO authenticated;
